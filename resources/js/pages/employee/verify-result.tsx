@@ -1,12 +1,15 @@
 import { useEffect } from 'react';
 import { Head, Link } from '@inertiajs/react';
-import { AlertOctagon, ArrowRight, Laptop, Clock, CheckCircle2 } from 'lucide-react';
+import { AlertOctagon, ArrowRight, CheckCircle2 } from 'lucide-react';
 import { showToast } from '@/lib/swal';
 import SurfaceLayout from '@/components/surface-layout';
 
 interface Props {
     status: 'success' | 'expired' | 'invalid';
     message?: string;
+    clientIp?: string;
+    client_ip?: string;
+    clientip?: string;
     raw_token?: string;
     store_id?: string;
     store_name?: string;
@@ -29,6 +32,9 @@ interface Props {
 export default function VerifyResult({
     status,
     message,
+    clientIp,
+    client_ip,
+    clientip,
     raw_token,
     store_id,
     store_name,
@@ -39,6 +45,8 @@ export default function VerifyResult({
     brandname,
     logo = null,
 }: Props) {
+    const clientIpValue = clientIp || client_ip || clientip || 'Unknown';
+
     useEffect(() => {
         if (status === 'success' && raw_token) {
             localStorage.setItem('device_token', raw_token);
@@ -127,7 +135,7 @@ export default function VerifyResult({
                             </div>
 
                             <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white mb-2">
-                                Verification Failed
+                                Verification Failed (IP: {clientIpValue})
                             </h1>
                             <p className="text-xs text-slate-600 dark:text-slate-400 mb-6 leading-relaxed">
                                 {message || 'This verification link is either invalid, already used, or expired.'}

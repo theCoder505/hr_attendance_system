@@ -38,23 +38,34 @@ class VerificationController extends Controller
         $employee = Employee::where('verification_token', $token)->first();
 
         $settings = WebsiteSetting::current();
+        $clientIp = $request->ip();
 
         if (! $employee) {
-            return Inertia::render('employee/verify-result', [
+            $response = Inertia::render('employee/verify-result', [
                 'status' => 'invalid',
                 'message' => 'This verification link is invalid or has already been used. Please ask your administrator for a new link.',
+                'clientIp' => $clientIp,
                 'brandname' => $settings->brandname ?? config('app.name'),
                 'logo' => $settings->logo,
-            ])->toResponse($request)->withHeaders($this->noCacheHeaders());
+            ])->toResponse($request);
+            foreach ($this->noCacheHeaders() as $key => $value) {
+                $response->headers->set($key, $value);
+            }
+            return $response;
         }
 
         if ($employee->verification_expires_at && Carbon::now()->isAfter($employee->verification_expires_at)) {
-            return Inertia::render('employee/verify-result', [
+            $response = Inertia::render('employee/verify-result', [
                 'status' => 'expired',
                 'message' => 'This verification link has expired. Please request a new verification link from your administrator.',
+                'clientIp' => $clientIp,
                 'brandname' => $settings->brandname ?? config('app.name'),
                 'logo' => $settings->logo,
-            ])->toResponse($request)->withHeaders($this->noCacheHeaders());
+            ])->toResponse($request);
+            foreach ($this->noCacheHeaders() as $key => $value) {
+                $response->headers->set($key, $value);
+            }
+            return $response;
         }
 
         // Generate high-entropy raw device token
@@ -88,9 +99,10 @@ class VerificationController extends Controller
             config('session.same_site', 'lax')
         );
 
-        return Inertia::render('employee/verify-result', [
+        $response = Inertia::render('employee/verify-result', [
             'status' => 'success',
             'raw_token' => $rawDeviceToken,
+            'clientIp' => $clientIp,
             'store_id' => $storeId,
             'store_name' => $storeName,
             'outlet_uid' => $employee->outlet?->uid ?? '',
@@ -107,8 +119,12 @@ class VerificationController extends Controller
             'expires_at' => $expiresAt->toFormattedDateString(),
             'brandname' => $settings->brandname ?? config('app.name'),
             'logo' => $settings->logo,
-        ])->toResponse($request)
-            ->withHeaders($this->noCacheHeaders())
-            ->withCookie($deviceCookie);
+        ]);
+        $response = $response->toResponse($request);
+        $response->headers->setCookie($deviceCookie);
+        foreach ($this->noCacheHeaders() as $key => $value) {
+            $response->headers->set($key, $value);
+        }
+        return $response;
     }
 }
