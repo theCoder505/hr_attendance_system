@@ -14,9 +14,13 @@ class VerifyDeviceToken
      */
     public function handle(Request $request, Closure $next): Response
     {
-        $rawToken = $request->header('X-Device-Token') 
-            ?? $request->input('device_token') 
-            ?? $request->cookie('device_token');
+        $headerToken = $request->header('X-Device-Token');
+        $inputToken = $request->input('device_token');
+        $cookieToken = $request->cookie('device_token');
+
+        $rawToken = $headerToken
+            ?? $inputToken
+            ?? $cookieToken;
 
         if (! $rawToken) {
             return response()->json([
@@ -26,9 +30,27 @@ class VerifyDeviceToken
             ], 403);
         }
 
-        $hash = hash('sha256', $rawToken);
+        $employee = $this->findEmployeeByRawToken($rawToken);
+        $usedCookieFallback = false;
 
-        $employee = Employee::with(['outlet', 'admin'])->where('device_token_hash', $hash)->first();
+        // If header/input token is stale/revoked, fall back to a distinct valid cookie token on this device
+        if (
+            (! $employee || $employee->status !== 1 || empty($employee->device_token_expires_at) || now()->isAfter($employee->device_token_expires_at))
+            && ! empty($cookieToken)
+            && $cookieToken !== $rawToken
+        ) {
+            $cookieEmployee = $this->findEmployeeByRawToken($cookieToken);
+            if (
+                $cookieEmployee
+                && $cookieEmployee->status === 1
+                && ! empty($cookieEmployee->device_token_expires_at)
+                && ! now()->isAfter($cookieEmployee->device_token_expires_at)
+            ) {
+                $employee = $cookieEmployee;
+                $rawToken = $cookieToken;
+                $usedCookieFallback = true;
+            }
+        }
 
         if (! $employee || $employee->status !== 1) {
             return response()->json([
@@ -46,26 +68,28 @@ class VerifyDeviceToken
             ], 403);
         }
 
-        // Verify Store ID (Admin Unique ID) if provided by employee browser cache
-        $storeId = $request->header('X-Store-Id') ?? $request->input('store_id');
-        $expectedStoreId = $employee->admin?->store_id ?? $employee->admin?->uid;
-        if (! empty($expectedStoreId) && ! empty($storeId) && $storeId !== $expectedStoreId) {
-            $storeName = $employee->admin?->name ?? 'another store';
-            return response()->json([
-                'success' => false,
-                'code' => 'STORE_MISMATCH',
-                'message' => "Device store mismatch. Assigned to store '{$storeName}' (ID: {$expectedStoreId}).",
-            ], 403);
-        }
+        if (! $usedCookieFallback) {
+            // Verify Store ID (Admin Unique ID) if provided by employee browser cache
+            $storeId = $request->header('X-Store-Id') ?? $request->input('store_id');
+            $expectedStoreId = $employee->admin?->store_id ?? $employee->admin?->uid;
+            if (! empty($expectedStoreId) && ! empty($storeId) && $storeId !== $expectedStoreId) {
+                $storeName = $employee->admin?->name ?? 'another store';
+                return response()->json([
+                    'success' => false,
+                    'code' => 'STORE_MISMATCH',
+                    'message' => "Device store mismatch. Assigned to store '{$storeName}' (ID: {$expectedStoreId}).",
+                ], 403);
+            }
 
-        // Verify Outlet UID if provided by employee browser
-        $outletUid = $request->header('X-Outlet-Uid') ?? $request->input('outlet_uid');
-        if ($employee->outlet && ! empty($outletUid) && $outletUid !== $employee->outlet->uid) {
-            return response()->json([
-                'success' => false,
-                'code' => 'OUTLET_MISMATCH',
-                'message' => "Device outlet mismatch. Assigned to outlet '{$employee->outlet->name}'.",
-            ], 403);
+            // Verify Outlet UID if provided by employee browser
+            $outletUid = $request->header('X-Outlet-Uid') ?? $request->input('outlet_uid');
+            if ($employee->outlet && ! empty($outletUid) && $outletUid !== $employee->outlet->uid) {
+                return response()->json([
+                    'success' => false,
+                    'code' => 'OUTLET_MISMATCH',
+                    'message' => "Device outlet mismatch. Assigned to outlet '{$employee->outlet->name}'.",
+                ], 403);
+            }
         }
 
         // Check if Store Attendance Service is Suspended due to Overdue Monthly Subscription
@@ -80,9 +104,20 @@ class VerifyDeviceToken
             ], 402);
         }
 
-        // Attach employee to request attributes for downstream use
+        // Attach employee and verified raw token to request attributes for downstream use
         $request->attributes->set('employee', $employee);
+        $request->attributes->set('raw_device_token', $rawToken);
 
         return $next($request);
+    }
+
+    /**
+     * Resolve an employee record from a raw device token.
+     */
+    protected function findEmployeeByRawToken(string $rawToken): ?Employee
+    {
+        return Employee::with(['outlet', 'admin'])
+            ->where('device_token_hash', hash('sha256', $rawToken))
+            ->first();
     }
 }

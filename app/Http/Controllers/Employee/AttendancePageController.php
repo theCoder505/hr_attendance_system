@@ -142,13 +142,30 @@ class AttendancePageController extends Controller
 
         $result = $attendanceService->checkIn($employee);
 
+        $response = response()->json($result, $result['success'] ? 200 : 422)->withHeaders($this->noCacheHeaders());
+
         if ($result['success']) {
             Cache::forget("employee_attendance_status_{$employee->id}");
             Cache::forget("employee_attendance_monthly_{$employee->id}");
             Cache::forget("employee_attendance_history_{$employee->id}");
+
+            $rawToken = $request->attributes->get('raw_device_token');
+            if (! empty($rawToken)) {
+                $response->withCookie(cookie(
+                    'device_token',
+                    $rawToken,
+                    60 * 24 * 365,
+                    '/',
+                    config('session.domain'),
+                    config('session.secure'),
+                    true,
+                    false,
+                    config('session.same_site', 'lax')
+                ));
+            }
         }
 
-        return response()->json($result, $result['success'] ? 200 : 422)->withHeaders($this->noCacheHeaders());
+        return $response;
     }
 
     /**

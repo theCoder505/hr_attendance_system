@@ -44,10 +44,14 @@ export default function VerifyResult({
             localStorage.setItem('device_token', raw_token);
             if (store_id) {
                 localStorage.setItem('store_id', store_id);
+            } else {
+                localStorage.removeItem('store_id');
             }
             const uidToStore = outlet_uid || outlet?.uid;
             if (uidToStore) {
                 localStorage.setItem('outlet_uid', uidToStore);
+            } else {
+                localStorage.removeItem('outlet_uid');
             }
             showToast('Device, Store & Outlet successfully authenticated!', 'success');
         }

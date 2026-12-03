@@ -23,11 +23,11 @@ class OfficeNetworkMiddleware
 
         if ($employee && $employee->outlet) {
             $targetOutletName = $employee->outlet->name;
-            $rawIps = $employee->outlet->wifi_ip;
-            $allowedIps = array_map(function ($ip) {
+            $rawIps = (string) $employee->outlet->wifi_ip;
+            $allowedIps = array_values(array_unique(array_filter(array_map(function ($ip) {
                 $trimmed = trim($ip);
                 return ($trimmed === '::1') ? '127.0.0.1' : $trimmed;
-            }, explode(',', $rawIps));
+            }, explode(',', $rawIps)))));
         } else {
             // Fallback to website settings or all outlet IPs
             $settings = WebsiteSetting::current();

@@ -114,37 +114,49 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
         await fetchStatus();
     };
 
-    const fetchStatus = async () => {
-        const token = localStorage.getItem('device_token');
-        const outletUid = localStorage.getItem('outlet_uid');
-        const storeId = localStorage.getItem('store_id');
-        if (!token) {
-            setHasToken(false);
-            setUnverifiedMessage('Device not verified, contact admin');
-            setLoading(false);
-            return;
+    const buildAuthHeaders = (includeJsonContentType: boolean = false, includeLocalToken: boolean = true): Record<string, string> => {
+        const headers: Record<string, string> = {
+            Accept: 'application/json',
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            Pragma: 'no-cache',
+        };
+        if (includeJsonContentType) {
+            headers['Content-Type'] = 'application/json';
         }
-
-        setHasToken(true);
-        setLoading(true);
-        setNetworkError(null);
-
-        try {
-            const headers: Record<string, string> = {
-                Accept: 'application/json',
-                'X-Device-Token': token,
-                'Cache-Control': 'no-cache, no-store, must-revalidate',
-                'Pragma': 'no-cache',
-            };
+        if (includeLocalToken) {
+            const token = localStorage.getItem('device_token');
+            const outletUid = localStorage.getItem('outlet_uid');
+            const storeId = localStorage.getItem('store_id');
+            if (token) {
+                headers['X-Device-Token'] = token;
+            }
             if (outletUid) {
                 headers['X-Outlet-Uid'] = outletUid;
             }
             if (storeId) {
                 headers['X-Store-Id'] = storeId;
             }
+        }
+        return headers;
+    };
 
+    const clearLocalDeviceStorage = () => {
+        localStorage.removeItem('device_token');
+        localStorage.removeItem('outlet_uid');
+        localStorage.removeItem('store_id');
+    };
+
+    const fetchStatus = async (ignoreLocalToken: boolean = false) => {
+        const localToken = ignoreLocalToken ? null : localStorage.getItem('device_token');
+
+        setLoading(true);
+        setNetworkError(null);
+
+        try {
+            const headers = buildAuthHeaders(false, !ignoreLocalToken);
             const cacheBuster = `_t=${Date.now()}`;
             const res = await fetch(`/attendance/status?${cacheBuster}`, {
+                credentials: 'same-origin',
                 headers,
                 cache: 'no-store',
             });
@@ -156,16 +168,30 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
                     window.location.href = `/attendance/suspended?store_id=${data.store_id || ''}`;
                     return;
                 }
+
+                // If stale localStorage token failed, clear it and retry once using HTTP cookie
+                if ((data.code === 'DEVICE_NOT_VERIFIED' || data.code === 'DEVICE_TOKEN_EXPIRED') && !ignoreLocalToken && localToken) {
+                    clearLocalDeviceStorage();
+                    await fetchStatus(true);
+                    return;
+                }
+
                 if (data.code === 'OFFICE_NETWORK_REQUIRED') {
+                    setHasToken(true);
                     setNetworkError(data.message || 'Please connect to the designated outlet network');
                     showError('Office Network Required', data.message || 'Please connect to the designated outlet WiFi to access attendance functions.');
                 } else if (data.code === 'STORE_MISMATCH') {
+                    setHasToken(true);
                     setNetworkError(data.message);
                     showError('Store Mismatch', data.message);
                 } else if (data.code === 'OUTLET_MISMATCH') {
+                    setHasToken(true);
                     setNetworkError(data.message);
                     showError('Outlet Mismatch', data.message);
                 } else {
+                    clearLocalDeviceStorage();
+                    setHasToken(false);
+                    setEmployee(null);
                     setUnverifiedMessage(data.message || 'Device not verified, contact admin');
                 }
                 setLoading(false);
@@ -173,15 +199,20 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
             }
 
             if (data.success) {
+                setHasToken(true);
                 if (data.currentTime) {
                     setCurrentTime(new Date(data.currentTime));
                 }
                 setEmployee(data.employee);
-                if (data.employee?.outlet?.uid && !localStorage.getItem('outlet_uid')) {
+                if (data.employee?.outlet?.uid) {
                     localStorage.setItem('outlet_uid', data.employee.outlet.uid);
+                } else {
+                    localStorage.removeItem('outlet_uid');
                 }
-                if (data.employee?.store_id && !localStorage.getItem('store_id')) {
+                if (data.employee?.store_id) {
                     localStorage.setItem('store_id', data.employee.store_id);
+                } else {
+                    localStorage.removeItem('store_id');
                 }
                 setActiveAttendance(data.attendance);
                 setTodayRecord(data.todayRecord);
@@ -189,7 +220,7 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
                 setCanCheckOut(data.canCheckOut);
                 setMonthlyStats(data.monthlyStats);
                 setUnverifiedMessage(null);
-                fetchHistory(token, data.employee?.outlet?.uid || outletUid, data.employee?.store_id || storeId);
+                fetchHistory(localToken, data.employee?.outlet?.uid, data.employee?.store_id);
             }
         } catch (err) {
             console.error('Attendance status error:', err);
@@ -198,16 +229,19 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
         }
     };
 
-    const fetchHistory = async (token: string, currentOutletUid?: string | null, currentStoreId?: string | null) => {
+    const fetchHistory = async (token?: string | null, currentOutletUid?: string | null, currentStoreId?: string | null) => {
         try {
-            const outUid = currentOutletUid || localStorage.getItem('outlet_uid');
-            const strId = currentStoreId || localStorage.getItem('store_id');
+            const activeToken = token || localStorage.getItem('device_token');
+            const outUid = currentOutletUid ?? localStorage.getItem('outlet_uid');
+            const strId = currentStoreId ?? localStorage.getItem('store_id');
             const headers: Record<string, string> = {
                 Accept: 'application/json',
-                'X-Device-Token': token,
                 'Cache-Control': 'no-cache, no-store, must-revalidate',
                 'Pragma': 'no-cache',
             };
+            if (activeToken) {
+                headers['X-Device-Token'] = activeToken;
+            }
             if (outUid) {
                 headers['X-Outlet-Uid'] = outUid;
             }
@@ -217,6 +251,7 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
 
             const cacheBuster = `_t=${Date.now()}`;
             const res = await fetch(`/attendance/history?${cacheBuster}`, {
+                credentials: 'same-origin',
                 headers,
                 cache: 'no-store',
             });
@@ -240,12 +275,12 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
     // Handle Check In
     const handleCheckIn = async (skipConfirm: boolean = false) => {
         const token = localStorage.getItem('device_token');
-        if (!token) return;
+        if (!token && !employee) return;
 
         if (!skipConfirm) {
             const confirmed = await showConfirm(
                 'Confirm Clock In',
-                `Ready to clock in for today? Current time: ${currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })}`,
+                `Ready to clock in for today? Current time: ${currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: timezone })}`,
                 'Yes, Clock In Now',
                 'info',
             );
@@ -256,19 +291,7 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
         setActionLoading(true);
         try {
             const csrfToken = getCsrfToken();
-            const outletUid = localStorage.getItem('outlet_uid');
-            const storeId = localStorage.getItem('store_id');
-            const headers: Record<string, string> = {
-                Accept: 'application/json',
-                'Content-Type': 'application/json',
-                'X-Device-Token': token,
-            };
-            if (outletUid) {
-                headers['X-Outlet-Uid'] = outletUid;
-            }
-            if (storeId) {
-                headers['X-Store-Id'] = storeId;
-            }
+            const headers = buildAuthHeaders(true, true);
             if (csrfToken) {
                 headers['X-CSRF-TOKEN'] = csrfToken;
                 headers['X-XSRF-TOKEN'] = csrfToken;
@@ -276,6 +299,7 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
 
             const res = await fetch('/attendance/check-in', {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers,
             });
 
@@ -300,9 +324,15 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
     // Handle Check Out
     const handleCheckOut = async (skipConfirm: boolean = false) => {
         const token = localStorage.getItem('device_token');
-        if (!token) return;
+        if (!token && !employee) return;
 
-        const isEarly = employee?.check_out_time && currentTime.toTimeString().substring(0, 5) < employee.check_out_time;
+        const currentHHMM = currentTime.toLocaleTimeString('en-GB', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+            timeZone: timezone,
+        });
+        const isEarly = employee?.check_out_time && currentHHMM < employee.check_out_time.substring(0, 5);
 
         if (!skipConfirm || isEarly) {
             const confirmed = await showConfirm(
@@ -320,19 +350,7 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
         setActionLoading(true);
         try {
             const csrfToken = getCsrfToken();
-            const outletUid = localStorage.getItem('outlet_uid');
-            const storeId = localStorage.getItem('store_id');
-            const headers: Record<string, string> = {
-                Accept: 'application/json',
-                'Content-Type': 'application/json',
-                'X-Device-Token': token,
-            };
-            if (outletUid) {
-                headers['X-Outlet-Uid'] = outletUid;
-            }
-            if (storeId) {
-                headers['X-Store-Id'] = storeId;
-            }
+            const headers = buildAuthHeaders(true, true);
             if (csrfToken) {
                 headers['X-CSRF-TOKEN'] = csrfToken;
                 headers['X-XSRF-TOKEN'] = csrfToken;
@@ -340,6 +358,7 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
 
             const res = await fetch('/attendance/check-out', {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers,
             });
 
@@ -382,16 +401,27 @@ export default function EmployeeAttendancePortal({ brandname, logo, clientIp, ti
             <main className="relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col justify-start px-4 py-8 sm:py-10">
                 {/* Network Error Alert Banner */}
                 {networkError && (
-                    <div className="mb-6 flex items-center gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-rose-800 shadow-sm dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300">
-                        <ShieldAlert className="h-6 w-6 shrink-0 text-rose-600 dark:text-rose-400" />
-                        <div className="text-xs">
-                            <p className="font-bold text-rose-900 dark:text-rose-200">Office Network Check Failed</p>
-                            <p className="mt-0.5">{networkError}</p>
-                            <p className="mt-1 text-[11px] text-rose-700 dark:text-rose-400">
-                                Your detected IP is <span className="font-mono font-semibold">{clientIp}</span>. You must connect to your company
-                                office network.
-                            </p>
+                    <div className="mb-6 flex flex-col gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-rose-800 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300">
+                        <div className="flex items-center gap-3">
+                            <ShieldAlert className="h-6 w-6 shrink-0 text-rose-600 dark:text-rose-400" />
+                            <div className="text-xs">
+                                <p className="font-bold text-rose-900 dark:text-rose-200">Office Network Check Failed</p>
+                                <p className="mt-0.5">{networkError}</p>
+                                <p className="mt-1 text-[11px] text-rose-700 dark:text-rose-400">
+                                    Your detected IP is <span className="font-mono font-semibold">{clientIp}</span>. You must connect to your company
+                                    office network.
+                                </p>
+                            </div>
                         </div>
+                        {!employee && !loading && (
+                            <button
+                                onClick={() => renewAttendanceCache()}
+                                className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-rose-500"
+                            >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                Retry Connection
+                            </button>
+                        )}
                     </div>
                 )}
 

@@ -34,9 +34,9 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 3. Completely bypass administrative and backend routes
+    // 3. Completely bypass administrative, backend, and single-use verification routes
     const url = new URL(event.request.url);
-    if (url.pathname.startsWith('/super-admin') || url.pathname.startsWith('/store')) {
+    if (url.pathname.startsWith('/super-admin') || url.pathname.startsWith('/store') || url.pathname.startsWith('/verify')) {
         return;
     }
 
