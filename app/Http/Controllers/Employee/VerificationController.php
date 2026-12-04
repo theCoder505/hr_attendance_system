@@ -28,7 +28,7 @@ class VerificationController extends Controller
     /**
      * Handle the single-use verification token link without requiring admin authentication.
      */
-    public function verify(Request $request, string $token): SymfonyResponse
+    public function verify(Request $request, string $token)
     {
         // Do not consume single-use verification tokens on link-preview HEAD requests
         if ($request->isMethod('HEAD')) {
@@ -40,10 +40,11 @@ class VerificationController extends Controller
         $settings = WebsiteSetting::current();
         $clientIp = $request->ip();
 
+
         if (! $employee) {
             $response = Inertia::render('employee/verify-result', [
                 'status' => 'invalid',
-                'message' => 'This verification link is invalid or has already been used. Please ask your administrator for a new link.',
+                'message' => 'This verification link is Invalid. Please ask your administrator for a new link.',
                 'clientIp' => $clientIp,
                 'brandname' => $settings->brandname ?? config('app.name'),
                 'logo' => $settings->logo,
@@ -54,7 +55,8 @@ class VerificationController extends Controller
             return $response;
         }
 
-        if ($employee->verification_expires_at && Carbon::now()->isAfter($employee->verification_expires_at)) {
+
+        if ($employee->verification_expires_at && Carbon::now()->greaterThan(Carbon::parse($employee->verification_expires_at))) {
             $response = Inertia::render('employee/verify-result', [
                 'status' => 'expired',
                 'message' => 'This verification link has expired. Please request a new verification link from your administrator.',
@@ -62,11 +64,14 @@ class VerificationController extends Controller
                 'brandname' => $settings->brandname ?? config('app.name'),
                 'logo' => $settings->logo,
             ])->toResponse($request);
+
             foreach ($this->noCacheHeaders() as $key => $value) {
                 $response->headers->set($key, $value);
             }
+
             return $response;
         }
+
 
         // Generate high-entropy raw device token
         $rawDeviceToken = Str::random(64);
@@ -98,6 +103,7 @@ class VerificationController extends Controller
             false,
             config('session.same_site', 'lax')
         );
+
 
         $response = Inertia::render('employee/verify-result', [
             'status' => 'success',
