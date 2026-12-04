@@ -206,8 +206,11 @@ class MultiTenantAndSuperAdminTest extends TestCase
         $verificationToken = $employee->verification_token;
         $this->assertNotEmpty($verificationToken);
 
-        // 1. Visit verification link -> binds device
-        $response = $this->get("/verify/{$verificationToken}");
+        // 1. Visit verification link (GET) -> shows pending confirmation without binding
+        $this->get("/verify/{$verificationToken}")->assertStatus(200);
+
+        // 2. Submit verification (POST) -> binds device
+        $response = $this->post("/verify/{$verificationToken}");
         $response->assertStatus(200);
 
         $employee->refresh();

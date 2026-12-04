@@ -13,9 +13,6 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 class VerificationController extends Controller
 {
-    /**
-     * Cache-busting headers so single-use verification responses are never cached.
-     */
     protected function noCacheHeaders(): array
     {
         return [
@@ -25,69 +22,139 @@ class VerificationController extends Controller
         ];
     }
 
-    /**
-     * Handle the single-use verification token link without requiring admin authentication.
-     */
-    public function verify(Request $request, string $token)
+    protected function withNoCache(SymfonyResponse $response): SymfonyResponse
     {
-        // Do not consume single-use verification tokens on link-preview HEAD requests
+        foreach ($this->noCacheHeaders() as $key => $value) {
+            $response->headers->set($key, $value);
+        }
+
+        return $response;
+    }
+
+    protected function safeSettings(): ?WebsiteSetting
+    {
+        try {
+            return WebsiteSetting::current();
+        } catch (\Throwable $e) {
+            report($e);
+
+            return null;
+        }
+    }
+
+    protected function errorResponse(Request $request, string $status, string $message, ?WebsiteSetting $settings): SymfonyResponse
+    {
+        $response = Inertia::render('employee/verify-result', [
+            'status' => $status,
+            'message' => $message,
+            'clientIp' => $request->ip(),
+            'brandname' => $settings?->brandname ?? config('app.name'),
+            'logo' => $settings?->logo,
+        ])->toResponse($request);
+
+        return $this->withNoCache($response);
+    }
+
+    protected function findValidEmployeeOrError(Request $request, string $token, ?WebsiteSetting $settings): Employee|SymfonyResponse
+    {
+        $employee = Employee::with(['outlet', 'admin'])
+            ->where('verification_token', $token)
+            ->first();
+
+        if (! $employee) {
+            return $this->errorResponse(
+                $request,
+                'invalid',
+                'This verification link is Invalid. Please ask your administrator for a new link.',
+                $settings
+            );
+        }
+
+        if ($employee->verification_expires_at
+            && Carbon::now()->greaterThan(Carbon::parse($employee->verification_expires_at))) {
+            return $this->errorResponse(
+                $request,
+                'expired',
+                'This verification link has expired. Please request a new verification link from your administrator.',
+                $settings
+            );
+        }
+
+        return $employee;
+    }
+
+    public function show(Request $request, string $token)
+    {
+        // Do not consume single-use verification tokens on link-preview HEAD/GET requests
         if ($request->isMethod('HEAD')) {
             return response('', 200, $this->noCacheHeaders());
         }
 
-        $employee = Employee::where('verification_token', $token)->first();
+        $settings = $this->safeSettings();
+        $employeeOrError = $this->findValidEmployeeOrError($request, $token, $settings);
 
-        $settings = WebsiteSetting::current();
-        $clientIp = $request->ip();
-
-
-        if (! $employee) {
-            $response = Inertia::render('employee/verify-result', [
-                'status' => 'invalid',
-                'message' => 'This verification link is Invalid. Please ask your administrator for a new link.',
-                'clientIp' => $clientIp,
-                'brandname' => $settings->brandname ?? config('app.name'),
-                'logo' => $settings->logo,
-            ])->toResponse($request);
-            foreach ($this->noCacheHeaders() as $key => $value) {
-                $response->headers->set($key, $value);
-            }
-            return $response;
+        if ($employeeOrError instanceof SymfonyResponse) {
+            return $employeeOrError;
         }
 
+        $employee = $employeeOrError;
 
-        if ($employee->verification_expires_at && Carbon::now()->greaterThan(Carbon::parse($employee->verification_expires_at))) {
-            $response = Inertia::render('employee/verify-result', [
-                'status' => 'expired',
-                'message' => 'This verification link has expired. Please request a new verification link from your administrator.',
-                'clientIp' => $clientIp,
-                'brandname' => $settings->brandname ?? config('app.name'),
-                'logo' => $settings->logo,
-            ])->toResponse($request);
+        $response = Inertia::render('employee/verify-result', [
+            'status' => 'pending',
+            'token' => $token,
+            'clientIp' => $request->ip(),
+            'store_name' => $employee->admin?->name ?? 'Store',
+            'outlet' => $employee->outlet ? [
+                'id' => $employee->outlet->id,
+                'uid' => $employee->outlet->uid,
+                'name' => $employee->outlet->name,
+            ] : null,
+            'employee' => [
+                'name' => $employee->name,
+                'uid' => $employee->uid,
+                'role' => $employee->role,
+            ],
+            'brandname' => $settings?->brandname ?? config('app.name'),
+            'logo' => $settings?->logo,
+        ])->toResponse($request);
 
-            foreach ($this->noCacheHeaders() as $key => $value) {
-                $response->headers->set($key, $value);
-            }
+        return $this->withNoCache($response);
+    }
 
-            return $response;
+    public function verify(Request $request, string $token)
+    {
+        $settings = $this->safeSettings();
+        $employeeOrError = $this->findValidEmployeeOrError($request, $token, $settings);
+
+        if ($employeeOrError instanceof SymfonyResponse) {
+            return $employeeOrError;
         }
 
+        $employee = $employeeOrError;
 
         // Generate high-entropy raw device token
         $rawDeviceToken = Str::random(64);
         $deviceTokenHash = hash('sha256', $rawDeviceToken);
         $expiresAt = Carbon::now()->addMonth();
 
-        // Bind device to employee, set status to 1 (active), expire in 1 month, clear verification token
-        $employee->update([
-            'status' => 1,
-            'device_token_hash' => $deviceTokenHash,
-            'device_token_expires_at' => $expiresAt,
-            'verification_token' => null,
-            'verification_expires_at' => null,
-        ]);
+        $consumed = Employee::where('id', $employee->id)
+            ->where('verification_token', $token)
+            ->update([
+                'status' => 1,
+                'device_token_hash' => $deviceTokenHash,
+                'device_token_expires_at' => $expiresAt,
+                'verification_token' => null,
+                'verification_expires_at' => null,
+            ]);
 
-        $employee->load(['outlet', 'admin']);
+        if ($consumed !== 1) {
+            return $this->errorResponse(
+                $request,
+                'invalid',
+                'This verification link is Invalid. Please ask your administrator for a new link.',
+                $settings
+            );
+        }
 
         $storeId = $employee->admin?->store_id ?? $employee->admin?->uid ?? '';
         $storeName = $employee->admin?->name ?? 'Store';
@@ -104,11 +171,10 @@ class VerificationController extends Controller
             config('session.same_site', 'lax')
         );
 
-
         $response = Inertia::render('employee/verify-result', [
             'status' => 'success',
             'raw_token' => $rawDeviceToken,
-            'clientIp' => $clientIp,
+            'clientIp' => $request->ip(),
             'store_id' => $storeId,
             'store_name' => $storeName,
             'outlet_uid' => $employee->outlet?->uid ?? '',
@@ -123,14 +189,12 @@ class VerificationController extends Controller
                 'role' => $employee->role,
             ],
             'expires_at' => $expiresAt->toFormattedDateString(),
-            'brandname' => $settings->brandname ?? config('app.name'),
-            'logo' => $settings->logo,
-        ]);
-        $response = $response->toResponse($request);
+            'brandname' => $settings?->brandname ?? config('app.name'),
+            'logo' => $settings?->logo,
+        ])->toResponse($request);
+
         $response->headers->setCookie($deviceCookie);
-        foreach ($this->noCacheHeaders() as $key => $value) {
-            $response->headers->set($key, $value);
-        }
-        return $response;
+
+        return $this->withNoCache($response);
     }
 }

@@ -57,6 +57,30 @@ class AttendanceCookieAndVerificationTest extends TestCase
         $this->assertSame($token, $employee->verification_token);
     }
 
+    public function test_get_request_on_verification_link_shows_pending_page_and_does_not_consume_token(): void
+    {
+        [, , $employee] = $this->createStoreEmployee();
+        $token = $employee->verification_token;
+
+        $this->assertGuest('admin');
+        $this->assertGuest('super_admin');
+
+        $response = $this->get("/verify/{$token}");
+        $response->assertStatus(200);
+        $response->assertCookieMissing('device_token');
+        $response->assertInertia(fn ($page) => $page
+            ->component('employee/verify-result')
+            ->where('status', 'pending')
+            ->where('token', $token)
+            ->missing('raw_token')
+        );
+
+        $employee->refresh();
+        $this->assertEquals(0, $employee->status);
+        $this->assertSame($token, $employee->verification_token);
+        $this->assertNull($employee->device_token_hash);
+    }
+
     public function test_guest_user_can_verify_and_check_in_and_out_with_cookie_without_admin_login(): void
     {
         [, , $employee] = $this->createStoreEmployee();
@@ -66,10 +90,23 @@ class AttendanceCookieAndVerificationTest extends TestCase
         $this->assertGuest('admin');
         $this->assertGuest('super_admin');
 
-        // 1. Open verification link without admin login -> sets device_token cookie
-        $verifyResponse = $this->get("/verify/{$token}");
+        // 1a. Opening verification link (GET) renders confirmation page without consuming token
+        $this->get("/verify/{$token}")
+            ->assertStatus(200)
+            ->assertCookieMissing('device_token');
+
+        $employee->refresh();
+        $this->assertEquals(0, $employee->status);
+        $this->assertSame($token, $employee->verification_token);
+
+        // 1b. Submitting POST verification consumes token and sets device_token cookie
+        $verifyResponse = $this->post("/verify/{$token}");
         $verifyResponse->assertStatus(200);
         $verifyResponse->assertCookie('device_token');
+        $verifyResponse->assertInertia(fn ($page) => $page
+            ->component('employee/verify-result')
+            ->where('status', 'success')
+        );
 
         $rawDeviceToken = $verifyResponse->getCookie('device_token')?->getValue();
         $this->assertNotEmpty($rawDeviceToken);
@@ -78,6 +115,15 @@ class AttendanceCookieAndVerificationTest extends TestCase
         $this->assertEquals(1, $employee->status);
         $this->assertNull($employee->verification_token);
         $this->assertSame(hash('sha256', $rawDeviceToken), $employee->device_token_hash);
+
+        // 1c. Re-submitting or opening the already-consumed token reports invalid without issuing a cookie
+        $this->post("/verify/{$token}")
+            ->assertStatus(200)
+            ->assertCookieMissing('device_token')
+            ->assertInertia(fn ($page) => $page
+                ->component('employee/verify-result')
+                ->where('status', 'invalid')
+            );
 
         // 2. Public attendance page loads without admin login
         $this->get('/attendance')->assertStatus(200);
@@ -132,12 +178,39 @@ class AttendanceCookieAndVerificationTest extends TestCase
         $this->assertGuest('super_admin');
     }
 
+    public function test_expired_verification_token_returns_expired_on_get_and_post(): void
+    {
+        [, , $employee] = $this->createStoreEmployee();
+        $token = $employee->verification_token;
+        $employee->update(['verification_expires_at' => now()->subMinute()]);
+
+        $this->get("/verify/{$token}")
+            ->assertStatus(200)
+            ->assertCookieMissing('device_token')
+            ->assertInertia(fn ($page) => $page
+                ->component('employee/verify-result')
+                ->where('status', 'expired')
+            );
+
+        $this->post("/verify/{$token}")
+            ->assertStatus(200)
+            ->assertCookieMissing('device_token')
+            ->assertInertia(fn ($page) => $page
+                ->component('employee/verify-result')
+                ->where('status', 'expired')
+            );
+
+        $employee->refresh();
+        $this->assertEquals(0, $employee->status);
+        $this->assertSame($token, $employee->verification_token);
+    }
+
     public function test_stale_header_token_falls_back_to_valid_device_cookie(): void
     {
         [, , $employee] = $this->createStoreEmployee();
         $token = $employee->verification_token;
 
-        $verifyResponse = $this->get("/verify/{$token}");
+        $verifyResponse = $this->post("/verify/{$token}");
         $rawDeviceToken = $verifyResponse->getCookie('device_token')?->getValue();
 
         $this->withCredentials()

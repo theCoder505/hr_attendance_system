@@ -95,8 +95,9 @@ Route::get('/login', function () {
 | Employee Verification & Attendance Portal
 |--------------------------------------------------------------------------
 */
-// Single-use device verification link
-Route::get('/verify/{token}', [VerificationController::class, 'verify'])->name('employee.verify');
+// Single-use device verification link (GET renders confirmation page, POST consumes token)
+Route::get('/verify/{token}', [VerificationController::class, 'show'])->name('employee.verify');
+Route::post('/verify/{token}', [VerificationController::class, 'verify'])->name('employee.verify.submit');
 
 // Public attendance page
 Route::get('/attendance', [AttendancePageController::class, 'index'])->name('attendance.index');
